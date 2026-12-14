@@ -2,6 +2,18 @@
 
 Run your existing coding agents in isolated, reproducible remote development environments. Bring your own harness, configuration, and infrastructure.
 
+## What Noma is
+
+![What Noma is: the vendor's agent (Claude, Codex, Antigravity, Grok Build) runs inside a Noma workspace with a persistent disk, a sandbox and a secrets and egress proxy, on your own infra.](docs/images/what-noma-is.svg)
+
+Noma gives every coding agent its own secure workspace on your infrastructure. Your team keeps using the agent they already like, whether that's Claude, Codex, Antigravity or Grok Build. Noma runs it inside an isolated workspace on your infra.
+
+- **Persistent:** the repo, caches and tools survive stops, restarts and node loss, so agents pick up where they left off.
+- **Isolated:** each workspace runs in its own sandbox.
+- **Credential-safe:** agents only ever see stand-in tokens. Real secrets are added at the egress proxy, which enforces an allowlist and logs every call.
+
+Your code, your network, your keys.
+
 ## Architecture
 
 Noma prepares and manages remote workspaces. You work with the agent through its own interface.
