@@ -7,11 +7,16 @@ import (
 	"time"
 )
 
+// SetupFailed starts the message of the error a failed noma.yaml setup
+// command reports. noma start retries such a workspace from that command.
+const SetupFailed = "setup failed:"
+
 // Workspace phases, as reported to the CLI.
 const (
 	PhasePending  = "pending"
 	PhaseStarting = "starting"
 	PhaseCloning  = "cloning"
+	PhaseSetup    = "setup"
 	PhaseClaude   = "starting-claude"
 	PhaseSignIn   = "sign-in"
 	PhaseReady    = "ready"
@@ -152,6 +157,9 @@ type AgentStatus struct {
 	// ClaudeLastExit says how it last stopped.
 	ClaudeRestarts int    `json:"claudeRestarts,omitempty"`
 	ClaudeLastExit string `json:"claudeLastExit,omitempty"`
+	// Boot counts the agent starts on this workspace's volume, this one
+	// included. The server ignores a report older than one it has stored.
+	Boot int64 `json:"boot,omitempty"`
 }
 
 // AgentAccount is the body of POST /agent/v1/account: the Claude account
@@ -184,3 +192,13 @@ var imageRef = regexp.MustCompile(`^([a-z0-9-]+(\.[a-z0-9-]+)*(:[0-9]{1,5})?/)?[
 
 // ValidImage reports whether s is a container image reference.
 func ValidImage(s string) bool { return len(s) <= 255 && imageRef.MatchString(s) }
+
+// MaxClaudeSetup bounds the packed Claude setup the CLI uploads (M3.5-13).
+const MaxClaudeSetup = 4 << 20
+
+// ClaudeSetup is the body of PUT /v1/claude-setup: the user's CLAUDE.md,
+// skills and settings.json from ~/.claude, as a tar.gz. Workspaces copy it
+// into their own ~/.claude when they start.
+type ClaudeSetup struct {
+	Archive []byte `json:"archive"`
+}
