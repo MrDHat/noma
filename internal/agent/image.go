@@ -29,6 +29,9 @@ type nomaYAML struct {
 	Setup []string `json:"setup"`
 }
 
+// maxNomaYAML bounds noma.yaml's size.
+const maxNomaYAML = 64 << 10
+
 // maxSetupCommands bounds noma.yaml's setup list.
 const maxSetupCommands = 50
 
@@ -44,9 +47,14 @@ func readNomaYAML(repo string) (nomaYAML, error) {
 		return y, err
 	}
 	defer f.Close() //nolint:errcheck
-	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	// One byte past the limit tells a file that is too big from one that
+	// fits: a cut-off prefix could parse as a shorter, wrong setup.
+	b, err := io.ReadAll(io.LimitReader(f, maxNomaYAML+1))
 	if err != nil {
 		return y, err
+	}
+	if len(b) > maxNomaYAML {
+		return y, fmt.Errorf("noma.yaml is larger than %d KiB", maxNomaYAML>>10)
 	}
 	if err := yaml.UnmarshalStrict(b, &y); err != nil {
 		return nomaYAML{}, fmt.Errorf("noma.yaml: %w", err)

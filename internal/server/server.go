@@ -54,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /v1/secrets/{name}", s.authed(s.putSecret))
 	mux.Handle("DELETE /v1/secrets/{name}", s.authed(s.deleteSecret))
 	mux.Handle("POST /v1/install/close", s.authed(s.closeInstall))
+	mux.Handle("POST /v1/install/open", s.authed(s.openInstall))
 	return mux
 }
 
@@ -338,6 +339,16 @@ func (s *Server) closeInstall(w http.ResponseWriter, r *http.Request, _ string) 
 	}
 	if left > 0 {
 		writeError(w, http.StatusConflict, fmt.Sprintf("%d workspaces still exist; remove them with noma rm first", left))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// openInstall is what the chart's post-install hook calls: a new install
+// on a database kept from an uninstalled one accepts creates again.
+func (s *Server) openInstall(w http.ResponseWriter, r *http.Request, _ string) {
+	if err := s.Store.OpenInstall(r.Context()); err != nil {
+		internalError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

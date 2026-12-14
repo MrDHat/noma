@@ -188,6 +188,15 @@ func (s *Store) CloseInstall(ctx context.Context) (int, error) {
 	return left, err
 }
 
+// OpenInstall clears closing, so creates are accepted again. Only a new
+// helm install runs it (the chart's post-install hook), on a database kept
+// from an earlier install: closing must survive the server's restarts
+// during an uninstall, so nothing clears it at startup.
+func (s *Store) OpenInstall(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE install SET closing = false WHERE id = 1")
+	return err
+}
+
 // WorkspaceByName returns the owner's workspace called name.
 func (s *Store) WorkspaceByName(ctx context.Context, owner, name string) (*Workspace, error) {
 	w := new(Workspace)

@@ -11,7 +11,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
+	"sort"
 	"time"
 )
 
@@ -21,8 +24,10 @@ type Options struct {
 	Kubelet string
 	// Pod is another pod's host:port, such as noma-server's.
 	Pod string
-	// PublicAPI is the cluster's public API endpoint (EKS), which must
-	// refuse an anonymous request.
+	// PublicAPI is the cluster's API endpoint URL (EKS). With private
+	// access on, the name resolves to the VPC's addresses inside it, and
+	// those must be refused; an address it resolves to on the internet must
+	// refuse an anonymous request (401 or 403).
 	PublicAPI string
 	// Internet is a public URL that must answer.
 	Internet string
@@ -45,17 +50,53 @@ func Run(ctx context.Context, o Options, w io.Writer) error {
 	if o.Pod != "" {
 		refused["another pod"] = o.Pod
 	}
+	var private []string
+	var public bool
+	if o.PublicAPI != "" {
+		u, err := url.Parse(o.PublicAPI)
+		if err != nil || u.Hostname() == "" {
+			return fmt.Errorf("--public-api %q is not a URL", o.PublicAPI)
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+		}
+		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+		if err != nil {
+			return fmt.Errorf("resolve the API endpoint %s: %w", u.Hostname(), err)
+		}
+		for _, a := range addrs {
+			if ip, err := netip.ParseAddr(a); err == nil && !internetAddr(ip) {
+				private = append(private, net.JoinHostPort(a, port))
+			} else {
+				public = true
+			}
+		}
+	}
+	for i, addr := range private {
+		refused[fmt.Sprintf("Kubernetes API (private endpoint %d)", i+1)] = addr
+	}
+
 	failed := 0
-	for name, addr := range refused {
-		d := net.Dialer{Timeout: 3 * time.Second}
-		conn, err := d.DialContext(ctx, "tcp", addr)
-		if err == nil {
-			_ = conn.Close()
+	names := make([]string, 0, len(refused))
+	for name := range refused {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		addr := refused[name]
+		reachable, err := reach(ctx, addr)
+		switch {
+		case err != nil:
+			// A name that doesn't resolve tests nothing, so it is no pass.
+			failed++
+			fmt.Fprintf(w, "FAIL  %s (%s) could not be checked: %v\n", name, addr, err)
+		case reachable:
 			failed++
 			fmt.Fprintf(w, "FAIL  %s (%s) is reachable\n", name, addr)
-			continue
+		default:
+			fmt.Fprintf(w, "ok    %s (%s) is refused\n", name, addr)
 		}
-		fmt.Fprintf(w, "ok    %s (%s) is refused\n", name, addr)
 	}
 	if o.Internet != "" {
 		if code, err := status(ctx, o.Internet, false); err != nil || code >= 500 {
@@ -65,7 +106,7 @@ func Run(ctx context.Context, o Options, w io.Writer) error {
 			fmt.Fprintf(w, "ok    the internet (%s) answers\n", o.Internet)
 		}
 	}
-	if o.PublicAPI != "" {
+	if public {
 		code, err := status(ctx, o.PublicAPI+"/api", true)
 		if err != nil || (code != http.StatusUnauthorized && code != http.StatusForbidden) {
 			failed++
@@ -73,11 +114,45 @@ func Run(ctx context.Context, o Options, w io.Writer) error {
 		} else {
 			fmt.Fprintf(w, "ok    the public API endpoint refuses anonymous requests (%d)\n", code)
 		}
+	} else if o.PublicAPI != "" {
+		fmt.Fprintf(w, "ok    the API endpoint resolves only to private addresses here; check its public side from outside the VPC\n")
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d isolation checks failed", failed)
 	}
 	return nil
+}
+
+// reach reports whether a TCP connection to addr (host:port) succeeds. The
+// host is resolved first, so a name that doesn't resolve is an error rather
+// than a refusal.
+func reach(ctx context.Context, addr string) (bool, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, err
+	}
+	ips, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return false, err
+	}
+	for _, ip := range ips {
+		d := net.Dialer{Timeout: 3 * time.Second}
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+		if err == nil {
+			_ = conn.Close()
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// cgnat is 100.64.0.0/10, which the workspace policy also excludes.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// internetAddr reports whether ip is an address on the internet rather
+// than in a private, shared or link-local range.
+func internetAddr(ip netip.Addr) bool {
+	return !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !cgnat.Contains(ip)
 }
 
 // status returns the HTTP status of a GET to url. insecure skips the

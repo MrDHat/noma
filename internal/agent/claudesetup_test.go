@@ -4,9 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func tarGz(t *testing.T, files map[string]string, extra ...*tar.Header) []byte {
@@ -67,11 +71,16 @@ func TestInstallClaudeSetupReplacesTheThreeItems(t *testing.T) {
 }
 
 func TestInstallClaudeSetupRefusesOtherEntries(t *testing.T) {
+	good := tarGz(t, map[string]string{"CLAUDE.md": "new"})
+	badSum := bytes.Clone(good)
+	badSum[len(badSum)-8] ^= 0xff // the gzip trailer's CRC-32
 	for name, archive := range map[string][]byte{
-		"climbs out":   tarGz(t, map[string]string{"skills/../../.bashrc": "x"}),
-		"other file":   tarGz(t, map[string]string{".credentials.json": "x"}),
-		"symlink":      tarGz(t, nil, &tar.Header{Typeflag: tar.TypeSymlink, Name: "skills/x", Linkname: "/etc/passwd"}),
-		"not gzip tar": []byte("nope"),
+		"no gzip trailer":   good[:len(good)-8],
+		"bad gzip checksum": badSum,
+		"climbs out":        tarGz(t, map[string]string{"skills/../../.bashrc": "x"}),
+		"other file":        tarGz(t, map[string]string{".credentials.json": "x"}),
+		"symlink":           tarGz(t, nil, &tar.Header{Typeflag: tar.TypeSymlink, Name: "skills/x", Linkname: "/etc/passwd"}),
+		"not gzip tar":      []byte("nope"),
 	} {
 		home := t.TempDir()
 		claudeMD := filepath.Join(home, ".claude", "CLAUDE.md")
@@ -87,5 +96,31 @@ func TestInstallClaudeSetupRefusesOtherEntries(t *testing.T) {
 		if b, _ := os.ReadFile(claudeMD); string(b) != "kept" {
 			t.Errorf("%s: a refused archive changed CLAUDE.md to %q", name, b)
 		}
+	}
+}
+
+// A server that keeps failing the setup fetch must not keep Claude from
+// starting: copyClaudeSetup gives up and keeps the workspace's own setup.
+func TestCopyClaudeSetupGivesUp(t *testing.T) {
+	old := claudeSetupFetch
+	claudeSetupFetch = 50 * time.Millisecond
+	t.Cleanup(func() { claudeSetupFetch = old })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "broken", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	a := &Agent{Client: &Client{BaseURL: srv.URL, TokenFile: token, HTTP: srv.Client()}}
+
+	done := make(chan struct{})
+	go func() { a.copyClaudeSetup(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("copyClaudeSetup is still retrying")
 	}
 }

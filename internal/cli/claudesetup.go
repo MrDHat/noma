@@ -22,14 +22,25 @@ import (
 var claudeSetupItems = []string{"CLAUDE.md", "settings.json", "skills"}
 
 // packClaudeSetup packs the user's Claude setup from home/.claude as a
-// tar.gz. It skips .git directories and symlinks that leave ~/.claude, and
-// warns about files that mention this machine's home directory, which
-// workspaces don't have.
+// tar.gz. It skips .git directories and symlinks to anything but the setup
+// items themselves, and warns about files that mention this machine's home
+// directory, which workspaces don't have.
 func packClaudeSetup(home string) (archive []byte, warnings []string, err error) {
 	root := filepath.Join(home, ".claude")
+	// Links resolve to canonical paths, so the root they are checked
+	// against must be canonical too (home or ~/.claude may be a link).
+	real, err := filepath.EvalSymlinks(root)
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
+		real = root
+	default:
+		return nil, nil, err
+	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
+	var total int64
 	add := func(path string, d fs.DirEntry) error {
 		rel, _ := filepath.Rel(root, path)
 		name := filepath.ToSlash(rel)
@@ -45,14 +56,20 @@ func packClaudeSetup(home string) (archive []byte, warnings []string, err error)
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
+			// A link may only point at what would be packed anyway, so
+			// one to .credentials.json or history can't carry it out.
 			target, err := filepath.EvalSymlinks(path)
-			if err != nil || !within(root, target) || info.IsDir() {
-				warnings = append(warnings, fmt.Sprintf("skipped %s: a link that leaves ~/.claude or to a directory", name))
+			if err != nil || !setupItem(real, target) || info.IsDir() {
+				warnings = append(warnings, fmt.Sprintf("skipped %s: a link to a directory or to something other than CLAUDE.md, settings.json or skills", name))
 				return nil
 			}
 		}
 		if !info.Mode().IsRegular() {
 			return nil
+		}
+		// Checked before reading, so a huge file is never read whole.
+		if total += info.Size(); total > api.MaxClaudeSetupUnpacked {
+			return fmt.Errorf("your Claude setup's files are over %d MiB", api.MaxClaudeSetupUnpacked>>20)
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -97,9 +114,26 @@ func packClaudeSetup(home string) (archive []byte, warnings []string, err error)
 	return buf.Bytes(), warnings, nil
 }
 
-func within(root, path string) bool {
+// setupItem reports whether path, under the canonical ~/.claude root, is
+// one of the setup items or inside skills, outside any .git directory.
+func setupItem(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "CLAUDE.md" || rel == "settings.json" {
+		return true
+	}
+	if !strings.HasPrefix(rel, "skills/") {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if part == ".git" {
+			return false
+		}
+	}
+	return true
 }
 
 // sendClaudeSetup uploads the user's Claude setup, which workspaces copy
@@ -108,7 +142,8 @@ func within(root, path string) bool {
 func sendClaudeSetup(ctx context.Context, c *Client, stdout io.Writer) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		fmt.Fprintf(stdout, "warning: not copying your Claude setup: %v; workspaces keep the last copy\n", err)
+		return nil
 	}
 	archive, warnings, err := packClaudeSetup(home)
 	for _, w := range warnings {

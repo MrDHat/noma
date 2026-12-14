@@ -86,3 +86,5 @@ Not covered:
 - Postgres and the release's other objects: helm deletes them, and aws-down deletes noma-system, and so Postgres's claim, with the user namespaces, and waits for every PersistentVolume;
 - the volume's EBS disk outliving its PersistentVolume: aws-down's final check for EBS volumes tagged with the cluster catches it;
 - how long anything takes: `SweepTimeout` stops aws-down with the cluster kept.
+- a lookup that fails in aws-down (the cluster, the release, the namespaces): aws-down stops before deleting anything, so the model's steps never run on a wrong answer;
+- reopening (`OpenInstall`, `POST /v1/install/open`): only the chart's post-install hook (`charts/noma/templates/install-open.yaml`) calls it, on a new release after the old one's uninstall is done and its noma-server gone, which is past the end of every behavior the model has. Closing still survives noma-server's restarts and upgrades during an uninstall.

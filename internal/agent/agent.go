@@ -319,6 +319,9 @@ func (a *Agent) report(ctx context.Context, st api.AgentStatus) {
 	_, _ = retry(ctx, func() (struct{}, error) { return struct{}{}, send(ctx, st) })
 }
 
+// claudeSetupFetch bounds copyClaudeSetup's retries.
+var claudeSetupFetch = 2 * time.Minute
+
 // retry calls f until it succeeds or ctx is done, backing off up to 10s.
 func retry[T any](ctx context.Context, f func() (T, error)) (T, error) {
 	wait := 500 * time.Millisecond
@@ -347,10 +350,19 @@ func lastLine(b []byte) string {
 
 // copyClaudeSetup puts the user's laptop Claude setup into $HOME/.claude
 // before Claude starts (M3.5-5). Without one, or if it can't be used, Claude
-// starts with what the workspace has.
+// starts with what the workspace has, so the fetch is bounded: a server
+// that keeps failing it must not keep Claude from starting.
 func (a *Agent) copyClaudeSetup(ctx context.Context) {
-	archive, err := retry(ctx, func() ([]byte, error) { return a.Client.ClaudeSetup(ctx) })
-	if err != nil || archive == nil {
+	fetch, cancel := context.WithTimeout(ctx, claudeSetupFetch)
+	defer cancel()
+	archive, err := retry(fetch, func() ([]byte, error) { return a.Client.ClaudeSetup(fetch) })
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("could not fetch the Claude setup; starting Claude with the workspace's own", "err", err)
+		}
+		return
+	}
+	if archive == nil {
 		return
 	}
 	if err := installClaudeSetup(os.Getenv("HOME"), archive); err != nil {

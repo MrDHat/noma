@@ -3,8 +3,16 @@
 # allows no inbound traffic but the cluster's own (NOM-64). Private subnets
 # and NAT come with M4.
 
+# Plain availability zones (no Local or Wavelength Zones) that EKS supports.
+# EKS rejects a few zones by ID, and a zone ID maps to a different zone name
+# in each account, so they are excluded by ID.
 data "aws_availability_zones" "available" {
-  state = "available"
+  state            = "available"
+  exclude_zone_ids = ["use1-az3", "usw1-az2", "cac1-az3"]
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
 }
 
 locals {

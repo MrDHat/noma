@@ -54,7 +54,7 @@ func Check(ctx context.Context, kube kubernetes.Interface, o Options) error {
 	if len(missing) > 0 {
 		return errors.New("the cluster is missing what Noma needs:\n  - " + strings.Join(missing, "\n  - "))
 	}
-	if err := runPod(ctx, kube, o, "preflight", "sandboxed",
+	if _, err := runPod(ctx, kube, o, "preflight", "sandboxed", "",
 		fmt.Sprintf("a pod under RuntimeClass %q is not sandboxed by gVisor", o.RuntimeClass)); err != nil {
 		return err
 	}
@@ -84,36 +84,51 @@ func checkStorageClass(ctx context.Context, kube kubernetes.Interface, class str
 // runPod runs the noma-server image's command in one pod under the
 // RuntimeClass, labelled component, and waits for it to succeed. A
 // RuntimeClass whose handler is missing or is not gVisor fails here too;
-// failed is the error when the command itself fails.
-func runPod(ctx context.Context, kube kubernetes.Interface, o Options, component, command, failed string) error {
+// failed is the error when the command itself fails. A node other than ""
+// pins the pod to it. It returns the node the pod ran on.
+func runPod(ctx context.Context, kube kubernetes.Interface, o Options, component, command, node, failed string) (string, error) {
 	pods := kube.CoreV1().Pods(o.Namespace)
-	pod, err := pods.Create(ctx, checkPod(o, component, command), metav1.CreateOptions{})
+	spec := checkPod(o, component, command)
+	spec.Spec.NodeName = node
+	pod, err := pods.Create(ctx, spec, metav1.CreateOptions{})
 	if err != nil {
-		return fmt.Errorf("start the %s check pod: %w", command, err)
+		return "", fmt.Errorf("start the %s check pod: %w", command, err)
 	}
-	defer func() {
-		_ = pods.Delete(context.Background(), pod.Name, metav1.DeleteOptions{})
-	}()
+	defer cleanup(func(ctx context.Context) error {
+		return pods.Delete(ctx, pod.Name, metav1.DeleteOptions{})
+	})
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	for {
 		p, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("a pod under RuntimeClass %q did not finish within %v: %w", o.RuntimeClass, o.Timeout, err)
+			return "", fmt.Errorf("a pod under RuntimeClass %q did not finish within %v: %w", o.RuntimeClass, o.Timeout, err)
 		}
 		switch p.Status.Phase {
 		case corev1.PodSucceeded:
-			return nil
+			return p.Spec.NodeName, nil
 		case corev1.PodFailed:
-			return errors.New(failed)
+			return "", errors.New(failed)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("a pod under RuntimeClass %q did not finish within %v (phase %s): is gVisor installed on the nodes?",
+			return "", fmt.Errorf("a pod under RuntimeClass %q did not finish within %v (phase %s): is gVisor installed on the nodes?",
 				o.RuntimeClass, o.Timeout, p.Status.Phase)
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// cleanupTimeout bounds each deferred delete of a check's objects.
+const cleanupTimeout = 30 * time.Second
+
+// cleanup runs a deferred delete with its own deadline: the check's
+// context may already be cancelled, and a stalled request must not hold
+// the hook past its own error.
+func cleanup(del func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	_ = del(ctx)
 }
 
 func checkPod(o Options, component, command string) *corev1.Pod {

@@ -21,19 +21,17 @@ esac
 
 if [ -n "${NOMA_RELEASE:-}" ]; then
   # The release's chart, which defaults to its images by digest. Releases
-  # before the chart was published (v0.3.x) have only images.txt.
+  # before the chart was published (v0.3.x) have only images.txt, and their
+  # servers lack the commands this checkout's chart runs (preflight, the
+  # uninstall guard), so they deploy only from their own checkout.
   chart="oci://ghcr.io/mrdhat/charts/noma"
   chart_version="${NOMA_RELEASE#v}"
-  if ! helm show chart "$chart" --version "$chart_version" >/dev/null 2>&1; then
-    chart="${ROOT}/charts/noma"
-    chart_version=""
-    images="$(curl -fsSL "https://github.com/MrDHat/noma/releases/download/${NOMA_RELEASE}/images.txt")"
-    server_image="$(sed -n 's/^noma-server=//p' <<<"$images")"
-    workspace_image="$(sed -n 's/^noma-workspace=//p' <<<"$images")"
-    if [ -z "$server_image" ] || [ -z "$workspace_image" ]; then
-      echo "release ${NOMA_RELEASE} has neither a chart nor an images.txt with noma-server and noma-workspace" >&2
-      exit 1
-    fi
+  if ! err="$(helm show chart "$chart" --version "$chart_version" 2>&1 >/dev/null)"; then
+    echo "release ${NOMA_RELEASE} has no published chart:" >&2
+    echo "$err" >&2
+    echo "If it predates the chart (v0.3.x), deploy it from its own tag:" >&2
+    echo "  git worktree add /tmp/noma-${NOMA_RELEASE} ${NOMA_RELEASE} && make -C /tmp/noma-${NOMA_RELEASE} daily-up VERSION=${NOMA_RELEASE}" >&2
+    exit 1
   fi
   CLAUDE=real
 else
@@ -84,9 +82,6 @@ else
 fi
 if [ -n "${NOMA_RELEASE:-}" ]; then
   values+=(--set server.pullPolicy=IfNotPresent)
-  if [ -n "${server_image:-}" ]; then
-    values+=(--set "server.image=${server_image}" --set "workspace.image=${workspace_image}")
-  fi
 else
   chart="${ROOT}/charts/noma"
   chart_version=""

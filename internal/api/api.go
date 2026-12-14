@@ -196,6 +196,10 @@ func ValidImage(s string) bool { return len(s) <= 255 && imageRef.MatchString(s)
 // MaxClaudeSetup bounds the packed Claude setup the CLI uploads (M3.5-13).
 const MaxClaudeSetup = 4 << 20
 
+// MaxClaudeSetupUnpacked bounds the Claude setup's files, unpacked: the
+// agent refuses a bigger one, so the CLI doesn't send it.
+const MaxClaudeSetupUnpacked = 64 << 20
+
 // ClaudeSetup is the body of PUT /v1/claude-setup: the user's CLAUDE.md,
 // skills and settings.json from ~/.claude, as a tar.gz. Workspaces copy it
 // into their own ~/.claude when they start.

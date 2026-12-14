@@ -47,6 +47,19 @@ func main() {
 			}
 			fmt.Println("no workspaces left; the install is closed")
 			return
+		case "open-install":
+			if err := openInstall(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Println("the install accepts workspaces")
+			return
+		case "egress-reachable":
+			if !preflight.EgressReachable(time.Minute) {
+				fmt.Fprintln(os.Stderr, "can't reach the Kubernetes API, with no policy applied")
+				os.Exit(1)
+			}
+			return
 		case "egress-blocked":
 			if !preflight.EgressBlocked(time.Minute) {
 				fmt.Fprintln(os.Stderr, "still reaching the Kubernetes API with all egress denied")
@@ -227,7 +240,31 @@ func runPreflight() error {
 func closeInstall() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, envOr("NOMA_API_URL", "http://localhost:8080")+"/v1/install/close", nil)
+	return installRequest(ctx, "close")
+}
+
+// openInstall asks noma-server to open the install; the chart's
+// post-install hook runs it, so a reinstall on a kept database accepts
+// workspaces. noma-server may still be starting, so it retries.
+func openInstall() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	for {
+		err := installRequest(ctx, "open")
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// installRequest POSTs to noma-server's /v1/install/ACTION.
+func installRequest(ctx context.Context, action string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, envOr("NOMA_API_URL", "http://localhost:8080")+"/v1/install/"+action, nil)
 	if err != nil {
 		return err
 	}
@@ -244,5 +281,5 @@ func closeInstall() error {
 		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
-	return fmt.Errorf("noma-server refused to close: %s %s", resp.Status, body.Error)
+	return fmt.Errorf("noma-server refused to %s the install: %s %s", action, resp.Status, body.Error)
 }
