@@ -60,6 +60,15 @@ publish)
   helm package "$chart/noma" --version "${VERSION#v}" --app-version "$VERSION" -d "$chart"
   echo "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
   helm push "$chart/noma-${VERSION#v}.tgz" "oci://${registry}/charts"
+  # A new GHCR package starts private, and helm install from the release
+  # notes is anonymous: say so here rather than in a user's failed install.
+  pkg="${OWNER,,}/charts/noma"
+  anon="$(curl -fsS "https://ghcr.io/token?scope=repository:${pkg}:pull" | jq -r .token)" || anon=""
+  if ! curl -fsS -o /dev/null -H "Authorization: Bearer ${anon}" \
+    -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/${pkg}/manifests/${VERSION#v}"; then
+    echo "::warning::the chart package ghcr.io/${pkg} is private, so helm install fails without a login." \
+      "Make it public once under the package's settings on GitHub."
+  fi
   rm -rf "$chart"
   for os in darwin linux; do
     for arch in amd64 arm64; do
@@ -70,7 +79,7 @@ publish)
   done
   (cd dist && sha256sum -- * >SHA256SUMS)
   gh release create "$VERSION" --repo "$REPO" --title "Noma ${VERSION}" --verify-tag \
-    --notes "Install with helm install noma oci://${registry}/charts/noma --version ${VERSION#v}, or run make daily-up VERSION=${VERSION}. Images by digest are in images.txt." dist/*
+    --notes "Install with helm install noma oci://${registry}/charts/noma --version ${VERSION#v} --namespace noma-system --create-namespace, or run make daily-up VERSION=${VERSION}. Images by digest are in images.txt." dist/*
   ;;
 *)
   echo "usage: $0 images ARCH | publish" >&2

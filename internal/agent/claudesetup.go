@@ -11,10 +11,15 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/MrDHat/noma/internal/api"
 )
 
 // maxClaudeSetupBytes bounds the unpacked Claude setup.
-const maxClaudeSetupBytes = 64 << 20
+const maxClaudeSetupBytes = api.MaxClaudeSetupUnpacked
+
+// maxTarPadding bounds what may follow the tar's end in the gzip stream.
+const maxTarPadding = 1 << 20
 
 // installClaudeSetup replaces CLAUDE.md, skills and settings.json in
 // home/.claude with the user's copy from their laptop (M3.5-5), so Claude
@@ -60,6 +65,16 @@ func unpackClaudeSetup(dir string, archive []byte) error {
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
+			// The tar's end is not the gzip stream's: read it to the end so
+			// a missing trailer or a bad checksum fails here, before the old
+			// setup is replaced. Tar tools pad the end with zero blocks.
+			n, err := io.Copy(io.Discard, io.LimitReader(gz, maxTarPadding+1))
+			if err != nil {
+				return err
+			}
+			if n > maxTarPadding {
+				return errors.New("unexpected data after the archive")
+			}
 			return nil
 		}
 		if err != nil {

@@ -37,12 +37,15 @@ pod_of() {
   done
 }
 link_of() { "$noma" ls | awk -v n="$1" '$1 == n { print $5 }'; }
+restarts_of() { "$noma" ls | awk -v n="$1" '$1 == n { print $3 }'; }
+# wait_ready NAME RESTARTS waits for NAME to be ready with RESTARTS Claude
+# restarts: a count the old report can't have, so the ready is a new one.
 wait_ready() {
   for _ in $(seq 1 150); do
-    [ "$("$noma" ls | awk -v n="$1" '$1 == n { print $2 }')" = ready ] && return 0
+    [ "$("$noma" ls | awk -v n="$1" '$1 == n { print $2, $3 }')" = "ready $2" ] && return 0
     sleep 2
   done
-  fail "$1 did not get back to ready"
+  fail "$1 did not get back to ready with $2 Claude restarts"
 }
 
 step "1. An empty account to a working Noma: make aws-up, helm install, noma connect"
@@ -52,8 +55,8 @@ helm --kube-context "$CONTEXT" upgrade --install noma oci://ghcr.io/mrdhat/chart
   --set workspace.storageClassName=noma-workspace --set postgres.storageClassName=noma-workspace \
   --set login.storageClassName=noma-login --set login.accessMode=ReadWriteMany
 "$noma" connect --context "$CONTEXT"
-# The preflight hook passed: gVisor runs on the node (containerd's config.d
-# import works on AL2023), and the StorageClasses exist.
+# The preflight hook passed: gVisor runs on the node (nodeadm registered
+# runsc from the NodeConfig part), and the StorageClasses exist.
 echo "OK: installed ${RELEASE}; the preflight check passed"
 
 step "2. noma up the noma repo: setup progress, your Claude setup, one sign-in, the link"
@@ -107,16 +110,26 @@ kc -n "$NS" exec "$pod_b" -- sh -c 'test -f /workspaces/*/demo-b/uncommitted-wor
 echo "OK: stop and start kept the file and the link"
 
 link_a="$(link_of demo-a)"
+restarts="$(restarts_of demo-a)"
 kc -n "$NS" exec "$pod_a" -- bash -c 'for p in /proc/[0-9]*; do
   [ "$(tr "\0" " " <"$p/cmdline" 2>/dev/null | cut -c1-21)" = "claude remote-control" ] && kill -KILL "${p#/proc/}"
 done; true'
-sleep 5
-wait_ready demo-a
+wait_ready demo-a $((restarts + 1))
 [ "$(link_of demo-a)" = "$link_a" ] || fail "demo-a's link changed after Claude restarted"
 echo "OK: Claude restarted with the same link"
 
+# The StatefulSet brings the pod back under the same name, so the new one
+# is told apart by its UID. The restart count is per pod: the new agent's
+# report sets it back to 0, which the old one (1, above) can't.
+uid="$(kc -n "$NS" get pod "$pod_a" -o jsonpath='{.metadata.uid}')"
 kc -n "$NS" delete pod "$pod_a"
-wait_ready demo-a
+for _ in $(seq 1 150); do
+  new="$(kc -n "$NS" get pod "$pod_a" -o jsonpath='{.metadata.uid}' --ignore-not-found)"
+  [ -n "$new" ] && [ "$new" != "$uid" ] && break
+  sleep 2
+done
+[ -n "$new" ] && [ "$new" != "$uid" ] || fail "demo-a's pod did not come back"
+wait_ready demo-a 0
 [ "$(link_of demo-a)" = "$link_a" ] || fail "demo-a's link changed after its pod was deleted"
 echo "OK: the deleted pod came back on the same volume"
 
@@ -125,13 +138,23 @@ pod_b="$(pod_of demo-b)"
 node="$(kc -n "$NS" get pod "$pod_b" -o jsonpath='{.status.hostIP}')"
 server="$(kc -n noma-system get pod -l app=noma-server -o jsonpath='{.items[0].status.podIP}')"
 endpoint="$(kc config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+# Inside the VPC the endpoint's name resolves to its private addresses,
+# which the workspace must not reach; its public side is checked from here.
 kc -n "$NS" exec "$pod_b" -- noma-agent isolation-check --kubelet "$node" --pod "${server}:8080" --public-api "$endpoint" ||
   fail "the isolation checks failed"
+code="$(curl -sk -o /dev/null -w '%{http_code}' "${endpoint}/api")"
+case "$code" in
+  401 | 403) echo "OK: the public API endpoint refuses anonymous requests (${code})" ;;
+  *) fail "the public API endpoint answered ${code} to an anonymous request, want 401 or 403" ;;
+esac
 
 step "6. Teardown refuses while workspaces exist, then removes everything"
-if "${ROOT}/hack/aws-down.sh"; then
+if out="$("${ROOT}/hack/aws-down.sh" 2>&1 | tee /dev/stderr)"; then
   fail "make aws-down went ahead with workspaces running"
 fi
+# Only the uninstall guard's refusal counts: any other failure (AWS sign-in,
+# Terraform, Helm) is a failed demo, not workspace protection.
+grep -q "workspaces still exist; remove them with noma rm first" <<<"$out" || fail "make aws-down failed for another reason than the workspaces"
 echo "OK: make aws-down refused while demo-a and demo-b exist"
 "$noma" secret rm demo-gh
 for ws in demo-a demo-b; do "$noma" rm "$ws"; done

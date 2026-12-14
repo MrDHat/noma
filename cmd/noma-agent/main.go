@@ -77,7 +77,7 @@ func isolationCheck(args []string) error {
 	var o isolation.Options
 	fs.StringVar(&o.Kubelet, "kubelet", "", "the node's address, which must refuse the kubelet port")
 	fs.StringVar(&o.Pod, "pod", "", "another pod's host:port, which must be refused")
-	fs.StringVar(&o.PublicAPI, "public-api", "", "the cluster's public API endpoint, which must answer 401 or 403")
+	fs.StringVar(&o.PublicAPI, "public-api", "", "the cluster's API endpoint URL: its private addresses must be refused, a public one must answer 401 or 403")
 	fs.StringVar(&o.Internet, "internet", "https://github.com", "a public URL that must answer")
 	if err := fs.Parse(args); err != nil {
 		return err

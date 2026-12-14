@@ -1,0 +1,46 @@
+{{- /* After a new helm install, ask noma-server to open the install. A
+reinstall in the same namespace can reuse the Postgres volume of an
+uninstalled one, whose install row is still closing (M3.5-19), and would
+refuse every create. Only an install runs this: closing must survive
+noma-server's restarts and upgrades while an uninstall is under way. */}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-install-open
+  labels: {{- include "noma.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: noma
+        app.kubernetes.io/component: install-open
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: open
+          image: {{ .Values.server.image }}
+          imagePullPolicy: {{ .Values.server.pullPolicy }}
+          args: [open-install]
+          env:
+            - name: NOMA_API_URL
+              value: http://noma-server.{{ .Release.Namespace }}.svc:8080
+            - name: NOMA_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: noma-server
+                  key: admin-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

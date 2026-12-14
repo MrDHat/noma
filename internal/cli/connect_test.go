@@ -10,6 +10,14 @@ func TestSaveConfigIsPrivate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "noma", "config.json")
 	t.Setenv("NOMA_CONFIG", path)
 	want := &Config{Token: "t", PortForward: &PortForward{Context: "c", Namespace: "n", Service: "s", Port: 1}}
+	// A readable leftover at the old fixed temporary name must not lend
+	// the config its mode.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".tmp", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveConfig(path, want); err != nil {
 		t.Fatal(err)
 	}

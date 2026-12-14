@@ -20,6 +20,7 @@ func TestReadNomaYAML(t *testing.T) {
 		{"not yaml", "image: [\n", "", true},
 		{"setup", "setup: [make tools, 'go mod download']\n", "", false},
 		{"empty setup command", "setup: ['  ']\n", "", true},
+		{"too large", strings.Repeat("#\n", 32<<10) + "setup: [make tools]\n", "", true},
 	} {
 		dir := t.TempDir()
 		if tc.file != "" {

@@ -44,8 +44,27 @@ func countBoot(dir string) (int64, error) {
 	if err == nil {
 		err = os.Rename(tmp, path)
 	}
+	if err == nil {
+		// The rename is durable only once the directory is synced: a crash
+		// could otherwise bring back the old count, and a later agent
+		// would reuse this boot.
+		err = syncDir(dir)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("save boot count: %w", err)
 	}
 	return n, nil
+}
+
+// syncDir flushes dir's entries, such as a file renamed into it, to disk.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

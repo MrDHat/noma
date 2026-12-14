@@ -52,8 +52,11 @@ resource "aws_launch_template" "node" {
     }
   }
 
-  # AL2023 runs this before nodeadm starts containerd. containerd reads
-  # /etc/containerd/config.d, which nodeadm's config imports.
+  # AL2023 runs the script before nodeadm starts containerd. nodeadm writes
+  # containerd's config from its own template, which imports no drop-in
+  # directory, so runsc is registered through the NodeConfig part instead:
+  # nodeadm merges spec.containerd.config into the config it generates and
+  # leaves the default runtime as it is.
   user_data = base64encode(<<-EOT
     MIME-Version: 1.0
     Content-Type: multipart/mixed; boundary="//"
@@ -69,14 +72,20 @@ resource "aws_launch_template" "node" {
     echo "${local.gvisor_sha512}  $dir/gvisor.tar.bz2" | sha512sum -c -
     tar -xjf "$dir/gvisor.tar.bz2" -C "$dir"
     install -m 755 "$dir/runsc" "$dir/containerd-shim-runsc-v1" /usr/local/bin/
-    mkdir -p /usr/local/bin/gvisor-bin /etc/containerd/config.d
+    mkdir -p /usr/local/bin/gvisor-bin
     install -m 755 "$dir"/gvisor-bin/* /usr/local/bin/gvisor-bin/
-    cat >/etc/containerd/config.d/runsc.toml <<'TOML'
-    version = 2
-    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
-      runtime_type = "io.containerd.runsc.v1"
-    TOML
     rm -rf "$dir"
+
+    --//
+    Content-Type: application/node.eks.aws
+
+    apiVersion: node.eks.aws/v1alpha1
+    kind: NodeConfig
+    spec:
+      containerd:
+        config: |
+          [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+            runtime_type = "io.containerd.runsc.v1"
 
     --//--
     EOT

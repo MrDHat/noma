@@ -19,14 +19,14 @@ bucket="noma-tfstate-${account}"
 if ! aws s3api head-bucket --profile "$PROFILE" --bucket "$bucket" >/dev/null 2>&1; then
   echo "==> state bucket"
   terraform -chdir="${ROOT}/infra/aws/bootstrap" init -input=false
-  terraform -chdir="${ROOT}/infra/aws/bootstrap" apply -input=false \
+  terraform -chdir="${ROOT}/infra/aws/bootstrap" apply \
     -var "profile=${PROFILE}" -var "region=${REGION}"
 fi
 
 echo "==> cluster"
 tf init -input=false -backend-config="bucket=${bucket}" -backend-config="region=${REGION}" \
   -backend-config="profile=${PROFILE}"
-tf apply -input=false -var "profile=${PROFILE}" -var "region=${REGION}"
+tf apply -var "profile=${PROFILE}" -var "region=${REGION}"
 cluster="$(tf output -raw cluster_name)"
 efs="$(tf output -raw login_file_system)"
 aws eks update-kubeconfig --profile "$PROFILE" --region "$REGION" --name "$cluster" --alias "$CONTEXT" >/dev/null

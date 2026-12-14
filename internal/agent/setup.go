@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/MrDHat/noma/internal/api"
@@ -57,14 +58,17 @@ func (a *Agent) runSetup(ctx context.Context, repo string, cmds []string) error 
 		}
 		st.Done = i + 1
 		if err := saveSetup(path, st); err != nil {
-			return fmt.Errorf("record setup progress: %w", err)
+			// Marked as a setup failure, so noma start can run setup again.
+			return fmt.Errorf("%s record setup progress after command %d: %w", api.SetupFailed, i+1, err)
 		}
 	}
 	return nil
 }
 
 func (a *Agent) runSetupCommand(ctx context.Context, repo string, i int, cmds []string) error {
-	step := fmt.Sprintf("%d/%d: %s", i+1, len(cmds), cmds[i])
+	// The command is shortened for the status: noma.yaml allows commands far
+	// longer than a status message can be.
+	step := fmt.Sprintf("%d/%d: %s", i+1, len(cmds), shorten(cmds[i], maxShownCommand))
 	a.report(ctx, api.AgentStatus{Phase: api.PhaseSetup, Message: step})
 	cctx, cancel := context.WithTimeout(ctx, setupTimeout)
 	defer cancel()
@@ -72,6 +76,11 @@ func (a *Agent) runSetupCommand(ctx context.Context, repo string, i int, cmds []
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), a.vault.env()...)
 	cmd.WaitDelay = 5 * time.Second
+	// The command runs in its own process group, and a timeout or cancel
+	// kills the whole group, so nothing it started keeps writing to the
+	// workspace after setup is reported failed.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	out := &tailBuffer{max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = tailWriter{out}, tailWriter{out}
 	if err := cmd.Start(); err != nil {
@@ -92,7 +101,7 @@ func (a *Agent) runSetupCommand(ctx context.Context, repo string, i int, cmds []
 			if errors.Is(cctx.Err(), context.DeadlineExceeded) {
 				err = fmt.Errorf("timed out after %v", setupTimeout)
 			}
-			return fmt.Errorf("%s %s: %v\n%s", api.SetupFailed, step, err, lastLines(out.text(), 10))
+			return setupError(step, err, lastLines(out.text(), 10))
 		case <-tick.C:
 			if line := out.lastLine(); line != "" && line != shown {
 				shown = line
@@ -122,7 +131,41 @@ func saveSetup(path string, st setupState) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// maxShownCommand bounds how much of a setup command a status shows.
+const maxShownCommand = 120
+
+// maxSetupMessage is what the server keeps of a status message.
+const maxSetupMessage = 500
+
+// setupError is a failed command's error: what failed, then as much of the
+// end of its output as fits in a status message, since the end is what
+// says why.
+func setupError(step string, err error, tail string) error {
+	head := fmt.Sprintf("%s %s: %v", api.SetupFailed, step, err)
+	if room := maxSetupMessage - len(head) - 1; room <= 0 {
+		tail = ""
+	} else if len(tail) > room {
+		tail = strings.ToValidUTF8(tail[len(tail)-room:], "")
+	}
+	if tail == "" {
+		return errors.New(head)
+	}
+	return errors.New(head + "\n" + tail)
+}
+
+// shorten cuts s to at most n bytes, marking the cut.
+func shorten(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n-3], "") + "..."
 }
 
 // lastLines returns the last n non-empty lines of s.
