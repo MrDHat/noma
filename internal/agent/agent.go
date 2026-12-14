@@ -37,6 +37,11 @@ type Agent struct {
 	// report carries them. Only the setup goroutine reports.
 	restarts int
 	lastExit string
+	// boot is this agent's start count on the volume; every report
+	// carries it, so the server can drop an older agent's late report.
+	boot int64
+	// sendStatus replaces Client.Status in tests.
+	sendStatus func(context.Context, api.AgentStatus) error
 }
 
 // errNewCredentials ends a Claude run so it restarts with new credentials.
@@ -54,6 +59,11 @@ const (
 // server messages until ctx is done. A failed setup is reported as an error
 // phase; the agent keeps running so the pod doesn't crash-loop.
 func (a *Agent) Run(ctx context.Context) error {
+	boot, err := countBoot(a.Dir)
+	if err != nil {
+		return err
+	}
+	a.boot = boot
 	cfg, err := retry(ctx, func() (*api.AgentConfig, error) { return a.Client.Config(ctx) })
 	if err != nil {
 		return err
@@ -76,8 +86,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err == nil {
 			err = a.setup(ctx, cfg)
 		}
+		repo := filepath.Join(a.Dir, repoDir(cfg))
+		var setup []string
 		if err == nil {
-			err = a.useImage(ctx, filepath.Join(a.Dir, repoDir(cfg)))
+			setup, err = a.useImage(ctx, repo)
+		}
+		if err == nil {
+			err = a.runSetup(ctx, repo, setup)
 		}
 		if errors.Is(err, errSwapping) {
 			return // this pod is about to be replaced
@@ -87,10 +102,11 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, api.AgentStatus{Phase: api.PhaseError, Message: err.Error()})
 			return
 		}
+		a.copyClaudeSetup(ctx)
 		a.superviseClaude(ctx, &Claude{
 			Bin:  a.ClaudeBin,
 			Home: os.Getenv("HOME"),
-			Dir:  filepath.Join(a.Dir, repoDir(cfg)),
+			Dir:  repo,
 			Name: cfg.Name,
 			Env:  a.vault.env,
 		})
@@ -295,8 +311,12 @@ func (a *Agent) serve(ctx context.Context) error {
 
 // report sends a status, retrying until the server takes it.
 func (a *Agent) report(ctx context.Context, st api.AgentStatus) {
-	st.ClaudeRestarts, st.ClaudeLastExit = a.restarts, a.lastExit
-	_, _ = retry(ctx, func() (struct{}, error) { return struct{}{}, a.Client.Status(ctx, st) })
+	st.ClaudeRestarts, st.ClaudeLastExit, st.Boot = a.restarts, a.lastExit, a.boot
+	send := a.sendStatus
+	if send == nil {
+		send = a.Client.Status
+	}
+	_, _ = retry(ctx, func() (struct{}, error) { return struct{}{}, send(ctx, st) })
 }
 
 // retry calls f until it succeeds or ctx is done, backing off up to 10s.
@@ -323,4 +343,17 @@ func sleep(ctx context.Context, d time.Duration) {
 func lastLine(b []byte) string {
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	return lines[len(lines)-1]
+}
+
+// copyClaudeSetup puts the user's laptop Claude setup into $HOME/.claude
+// before Claude starts (M3.5-5). Without one, or if it can't be used, Claude
+// starts with what the workspace has.
+func (a *Agent) copyClaudeSetup(ctx context.Context) {
+	archive, err := retry(ctx, func() ([]byte, error) { return a.Client.ClaudeSetup(ctx) })
+	if err != nil || archive == nil {
+		return
+	}
+	if err := installClaudeSetup(os.Getenv("HOME"), archive); err != nil {
+		slog.Warn("could not copy the Claude setup", "err", err)
+	}
 }
