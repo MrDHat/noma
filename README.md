@@ -14,6 +14,14 @@ Noma gives every coding agent its own secure workspace on your infrastructure. Y
 
 Your code, your network, your keys.
 
+## How secrets work
+
+![How secrets work: you connect personal, team or organization accounts once; Noma keeps the accounts and grants; the workspace only gets placeholders; every request goes through the secrets and egress proxy, which checks the grant, adds the real key from the secret store and logs the call; direct internet from the workspace is blocked.](docs/images/how-secrets-work.svg)
+
+Connect an account once, for yourself, your team or your whole organization, and decide which workspaces may use it and how. Agents only ever hold placeholders. Every request goes through the secrets and egress proxy, which checks it against the grant, adds the real key on the way out and logs the call. To revoke access, remove the grant or disconnect the account, and the next call is refused.
+
+![Where secrets live: real keys in the secret store, readable only by the proxy; accounts and grants in Noma's database, readable only by the Noma server; placeholders in the workspace, which only work there through the proxy; call logs at the proxy, which never contain a key.](docs/images/where-secrets-live.svg)
+
 ## Architecture
 
 Noma prepares and manages remote workspaces. You work with the agent through its own interface.
