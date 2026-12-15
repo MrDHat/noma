@@ -1,0 +1,80 @@
+{
+ "ws-a": {
+  "hosts": [
+   "github.com",
+   "mcp.example.test",
+   "api.anthropic.test",
+   "registry.npmjs.org"
+  ],
+  "secrets": [
+   {
+    "source": {
+     "type": "control_plane",
+     "value": "ghp_REALspikeToken0123456789abcdef"
+    },
+    "proxy_value": "noma_ghA_standin_7f3a9c",
+    "match_headers": [
+     "Authorization"
+    ],
+    "rules": [
+     {
+      "host": "github.com",
+      "require_tls": true
+     },
+     {
+      "host": "api.github.com",
+      "require_tls": true
+     }
+    ]
+   }
+  ],
+  "transforms": [
+   {
+    "name": "oauth_token",
+    "config": {
+     "tokens": [
+      {
+       "grant": "refresh_token",
+       "refresh_token": {
+        "type": "control_plane",
+        "value": "mcp_refresh_REAL_0123456789"
+       },
+       "client_id": {
+        "type": "control_plane",
+        "value": "noma-spike-client"
+       },
+       "token_endpoint": "https://mcp.example.test/oauth/token",
+       "rules": [
+        {
+         "host": "mcp.example.test",
+         "paths": [
+          "/mcp"
+         ],
+         "require_tls": true
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "rules": [
+   {
+    "host": "api.github.com",
+    "methods": ["CONNECT", 
+     "GET",
+     "POST",
+     "PATCH",
+     "PUT"
+    ]
+   }
+  ]
+ },
+ "ws-b": {
+  "hosts": [
+   "api.anthropic.test"
+  ],
+  "secrets": [],
+  "transforms": []
+ }
+}

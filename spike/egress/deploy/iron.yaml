@@ -1,0 +1,32 @@
+dns:
+  enabled: false
+proxy:
+  tunnel_listen: ":8080"
+  http_listen: ":8081"
+  https_listen: ":8443"
+  upstream_deny_cidrs: ["169.254.169.254/32", "127.0.0.0/8", "10.42.0.0/16"]
+tls:
+  mode: mitm
+  ca_cert: /ca/ironca.crt
+  ca_key: /ca/ironca.key
+  leaf_cert_expiry_hours: 24
+tenancy:
+  enabled: true
+  token:
+    issuer: "https://noma.local"
+    audience: "iron-proxy"
+  config:
+    url: "http://10.43.200.30:8080/tenant-config"
+    fresh_for: 10s
+    stale_for: 1m
+transforms: []
+mcp:
+  servers:
+    - name: tracker
+      rules:
+        - host: "mcp.example.test"
+          paths: ["/mcp"]
+      tools:
+        - name: "search_issues"
+log:
+  level: info

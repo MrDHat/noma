@@ -1,0 +1,91 @@
+# Spike infra: fake upstreams (fakegh), a mini Noma control plane (cp) and
+# iron-proxy in tenancy mode. Fill ${CP_SEED} and ${CP_PROXY_TOKEN} with envsubst.
+apiVersion: v1
+kind: Service
+metadata: {name: fakegh, namespace: noma-system}
+spec: {clusterIP: 10.43.200.10, selector: {app: fakegh}, ports: [{port: 443}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: egress, namespace: noma-system}
+spec: {clusterIP: 10.43.200.20, selector: {app: egress}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: cp, namespace: noma-system}
+spec: {clusterIP: 10.43.200.30, selector: {app: cp}, ports: [{port: 8080}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fakegh, namespace: noma-system}
+spec:
+  selector: {matchLabels: {app: fakegh}}
+  template:
+    metadata: {labels: {app: fakegh}}
+    spec:
+      initContainers:
+      - name: seed-repo
+        image: noma-spike:1
+        imagePullPolicy: Never
+        command: ["sh","-c","git init -q --bare /repos/acme/app.git && cd /repos/acme/app.git && git config http.receivepack true && git symbolic-ref HEAD refs/heads/main"]
+        volumeMounts: [{name: repos, mountPath: /repos}]
+      containers:
+      - name: fakegh
+        image: noma-spike:1
+        imagePullPolicy: Never
+        command: ["fakegh"]
+        env:
+        - {name: REAL_GITHUB_TOKEN, value: "ghp_REALspikeToken0123456789abcdef"}
+        - {name: REAL_MCP_REFRESH_TOKEN, value: "mcp_refresh_REAL_0123456789"}
+        - {name: MCP_CLIENT_ID, value: "noma-spike-client"}
+        - {name: TLS_CERT, value: /certs/fakegh.crt}
+        - {name: TLS_KEY, value: /certs/fakegh.key}
+        volumeMounts: [{name: certs, mountPath: /certs}, {name: repos, mountPath: /repos}]
+      volumes:
+      - {name: certs, secret: {secretName: spike-certs}}
+      - {name: repos, emptyDir: {}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cp, namespace: noma-system}
+spec:
+  selector: {matchLabels: {app: cp}}
+  template:
+    metadata: {labels: {app: cp}}
+    spec:
+      containers:
+      - name: cp
+        image: noma-spike:1
+        imagePullPolicy: Never
+        command: ["cp"]
+        env:
+        - {name: CP_SEED, value: "${CP_SEED}"}
+        - {name: CP_PROXY_TOKEN, value: "${CP_PROXY_TOKEN}"}
+        - {name: GRANTS_FILE, value: /cfg/grants.json}
+        volumeMounts: [{name: cfg, mountPath: /cfg}]
+      volumes: [{name: cfg, configMap: {name: spike-cfg}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: egress, namespace: noma-system}
+spec:
+  selector: {matchLabels: {app: egress}}
+  template:
+    metadata: {labels: {app: egress}}
+    spec:
+      hostAliases:
+      - ip: 10.43.200.10
+        hostnames: [github.com, api.github.com, mcp.example.test, api.anthropic.test]
+      containers:
+      - name: iron-proxy
+        image: ironsh/iron-proxy:latest # the spike also ran a build of 5ac773f
+        imagePullPolicy: Never
+        args: ["-config", "/cfg/iron.yaml"]
+        env:
+        - {name: IRON_TENANT_PUBLIC_KEYS, valueFrom: {secretKeyRef: {name: spike-certs, key: cp.pub}}}
+        - {name: IRON_TENANCY_CONTROL_PLANE_TOKEN, value: "${CP_PROXY_TOKEN}"}
+        - {name: SSL_CERT_FILE, value: /ca/proxy-trust.pem}
+        volumeMounts: [{name: cfg, mountPath: /cfg}, {name: ca, mountPath: /ca}]
+      volumes:
+      - {name: cfg, configMap: {name: spike-cfg}}
+      - {name: ca, secret: {secretName: spike-certs}}

@@ -1,0 +1,43 @@
+# One workspace: its NetworkPolicy (only the proxy and the token endpoint),
+# the workspace container (stand-ins in env, proxy env, CA bundle) and the
+# noma-agent stand-in that adds the tenant token to each proxy request.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: workspaces, namespace: ${WS}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: noma-system}}, podSelector: {matchLabels: {app: egress}}}]
+    ports: [{port: 8080, protocol: TCP}]
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: noma-system}}, podSelector: {matchLabels: {app: cp}}}]
+    ports: [{port: 8080, protocol: TCP}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: ws, namespace: ${WS}, labels: {app: workspace}}
+spec:
+  containers:
+  - name: workspace
+    image: noma-spike:1
+    imagePullPolicy: Never
+    command: ["sleep", "infinity"]
+    env:
+    - {name: HTTPS_PROXY, value: "http://127.0.0.1:3128"}
+    - {name: HTTP_PROXY, value: "http://127.0.0.1:3128"}
+    - {name: https_proxy, value: "http://127.0.0.1:3128"}
+    - {name: SSL_CERT_FILE, value: /trust/ws-trust.pem}
+    - {name: GIT_SSL_CAINFO, value: /trust/ws-trust.pem}
+    - {name: NODE_EXTRA_CA_CERTS, value: /trust/ws-trust.pem}
+    - {name: CURL_CA_BUNDLE, value: /trust/ws-trust.pem}
+    - {name: GH_TOKEN, value: "${STANDIN}"}
+    - {name: NOMA_GIT_TOKEN, value: "${STANDIN}"}
+    volumeMounts: [{name: trust, mountPath: /trust}]
+  - name: noma-agent
+    image: noma-spike:1
+    imagePullPolicy: Never
+    command: ["fwd"]
+    env:
+    - {name: FWD_UPSTREAM, value: "10.43.200.20:8080"}
+    - {name: FWD_TOKEN_URL, value: "http://10.43.200.30:8080/token?workspace=${WS}"}
+  volumes: [{name: trust, secret: {secretName: ws-trust}}]
